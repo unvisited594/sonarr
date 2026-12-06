@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.sonar.net.Http
+import app.sonar.services.YandexDeviceCode
 import app.sonar.services.YandexMusic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -156,7 +157,7 @@ fun YandexCodeLogin(onResult: (String) -> Unit, onClose: () -> Unit) {
     KeepWindowSizeWhileOpen()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var code by remember { mutableStateOf<YandexMusic.DeviceCode?>(null) }
+    var code by remember { mutableStateOf<YandexDeviceCode?>(null) }
     var status by remember { mutableStateOf("Получаю код…") }
     var attempt by remember { mutableStateOf(0) }
     var manual by remember { mutableStateOf("") }

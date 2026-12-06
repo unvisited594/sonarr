@@ -54,6 +54,10 @@ object AccountKeys {
 // ---------------- Яндекс Музыка ----------------
 
 /** Яндекс Музыка: тот же API, что у официального приложения (вход — OAuth-токен, как на ПК). */
+/** Код для входа в Яндекс на ya.ru/device. */
+data class YandexDeviceCode(val deviceCode: String, val userCode: String, val verificationUrl: String,
+                            val interval: Int, val expiresIn: Int)
+
 class YandexMusic(private val token: String) : MusicService {
     override val id = "yandex"
     override val name = "Яндекс Музыка"
@@ -67,16 +71,13 @@ class YandexMusic(private val token: String) : MusicService {
         private const val CLIENT_ID = "23cabbbdc6cd418abb4b39c32c41195d"
         private const val CLIENT_SECRET = "53bc75238f0c4d08a118e51fe9203300"
 
-        data class DeviceCode(val deviceCode: String, val userCode: String, val verificationUrl: String,
-                              val interval: Int, val expiresIn: Int)
-
         /** Вход по коду (OAuth device flow): короткий код вводится на ya.ru/device в любом браузере. */
-        fun requestDeviceCode(): DeviceCode {
+        fun requestDeviceCode(): YandexDeviceCode {
             val body = FormBody.Builder().add("client_id", CLIENT_ID)
                 .add("device_id", java.util.UUID.randomUUID().toString().replace("-", "").take(32))
                 .add("device_name", "Sonar Android").build()
             val o = json.parseToJsonElement(call(Request.Builder().url("https://oauth.yandex.ru/device/code").post(body).build())).jsonObject
-            return DeviceCode(o["device_code"].str() ?: throw IllegalStateException("Яндекс не выдал код"),
+            return YandexDeviceCode(o["device_code"].str() ?: throw IllegalStateException("Яндекс не выдал код"),
                 o["user_code"].str() ?: "", o["verification_url"].str() ?: "https://ya.ru/device",
                 o["interval"]?.jsonPrimitive?.content?.toIntOrNull() ?: 5,
                 o["expires_in"]?.jsonPrimitive?.content?.toIntOrNull() ?: 300)
