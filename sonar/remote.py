@@ -10,6 +10,7 @@ Remote живёт в главном потоке Qt: раз в полсекун�
 """
 import json
 import logging
+import queue
 import secrets
 import socket
 import threading
@@ -27,6 +28,7 @@ ACTIONS = {"raise", "toggle", "play", "pause", "next", "prev", "like", "seek", "
 class Remote(QObject):
     """Мост между сетью и плеером."""
     command = pyqtSignal(str, object)   # из любого потока; выполняется в главном
+    job = pyqtSignal(object)            # (функция, очередь для ответа) — тоже в главном потоке
 
     def __init__(self, window) -> None:
         super().__init__(window)
@@ -34,6 +36,7 @@ class Remote(QObject):
         self._lock = threading.Lock()
         self._state: dict = {"track": None, "playing": False}
         self.command.connect(self._run)
+        self.job.connect(self._job)
         self._timer = QTimer(self, interval=500)
         self._timer.timeout.connect(self._snapshot)
         self._timer.start()
@@ -93,6 +96,23 @@ class Remote(QObject):
         elif action in ("vol_up", "vol_down"):
             bar.volume.setValue(max(0, min(100, bar.volume.value() + (10 if action == "vol_up" else -10))))
         QTimer.singleShot(150, self._snapshot)
+
+    def _job(self, item) -> None:
+        fn, answer = item
+        try:
+            answer.put((True, fn()))
+        except Exception as exc:   # ошибку отдаём в поток сервера, а не роняем окно
+            log.exception("remote: задача не выполнилась")
+            answer.put((False, str(exc)))
+
+    def call(self, fn, timeout: float = 10.0):
+        """Выполнить fn в главном потоке и дождаться результата (из потока сервера)."""
+        answer: queue.Queue = queue.Queue(maxsize=1)
+        self.job.emit((fn, answer))
+        ok, value = answer.get(timeout=timeout)
+        if not ok:
+            raise RuntimeError(value)
+        return value
 
     def send(self, action: str, arg=None) -> bool:
         """Из любого потока."""
@@ -210,11 +230,36 @@ def _make_handler(owner: PhoneRemote):
                 self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
             elif u.path == "/api/state":
                 self._send(200, json.dumps(owner.remote.state(), ensure_ascii=False).encode("utf-8"))
+            elif u.path == "/api/library":
+                self._library(None)
             else:
                 self._send(404, b"{}")
 
+        def _library(self, incoming) -> None:
+            """Медиатека для приложения Sonar на телефоне: отдать (GET) или объединить (POST)."""
+            from . import sync
+            win = owner.remote.win
+            try:
+                result = owner.remote.call(lambda: sync.export(win) if incoming is None else sync.merge(win, incoming))
+            except (queue.Empty, RuntimeError) as exc:
+                self._send(503, json.dumps({"error": str(exc) or "Sonar занят, попробуйте ещё раз"}).encode())
+                return
+            self._send(200, json.dumps(result, ensure_ascii=False).encode("utf-8"))
+
         def do_POST(self) -> None:
             u = urlparse(self.path)
+            if u.path == "/api/library" and self._authorized(parse_qs(u.query)):
+                try:
+                    size = int(self.headers.get("Content-Length") or 0)
+                    if size > 8 * 1024 * 1024:
+                        self._send(413, b"{}")
+                        return
+                    data = json.loads(self.rfile.read(size) or b"{}")
+                except (ValueError, OSError):
+                    self._send(400, b"{}")
+                    return
+                self._library(data)
+                return
             if u.path != "/api/cmd" or not self._authorized(parse_qs(u.query)):
                 self._send(403, b"{}")
                 return
@@ -263,7 +308,9 @@ input[type=range]{flex:1;accent-color:var(--acc)}
 <div id="ctl"><button id="like" aria-label="Лайк">♥</button><button id="prev" aria-label="Назад">⏮</button>
 <button id="play" aria-label="Пауза или играть">▶</button><button id="nextb" aria-label="Дальше">⏭</button><button id="vdown" aria-label="Тише">−</button></div>
 <div id="vol"><span>🔈</span><input id="v" type="range" min="0" max="100"><span id="vn">0</span></div>
-<div id="next"></div><div id="err">Sonar не отвечает. Тот же Wi-Fi? Sonar открыт?</div>
+<div id="next"></div>
+<a id="app" href="#" style="margin-top:22px;color:var(--acc2);font-size:15px;font-weight:700;text-decoration:none">📱 Подключить приложение Sonar на этом телефоне</a>
+<div id="err">Sonar не отвечает. Тот же Wi-Fi? Sonar открыт?</div>
 <script>
 const K=new URLSearchParams(location.search).get('k')||'';let S=null,got=0,dragV=false;
 const $=id=>document.getElementById(id);
@@ -282,5 +329,6 @@ $('play').onclick=()=>cmd('toggle');$('nextb').onclick=()=>cmd('next');$('prev')
 $('vdown').onclick=()=>cmd('vol_down');
 $('v').oninput=e=>{dragV=true;$('vn').textContent=e.target.value};$('v').onchange=e=>{dragV=false;cmd('volume',+e.target.value)};
 $('bar').onclick=e=>{if(!S||!S.duration)return;const r=$('bar').getBoundingClientRect();cmd('seek',Math.round((e.clientX-r.left)/r.width*S.duration))};
+document.getElementById('app').href='sonar://pc?u='+encodeURIComponent(location.origin+'/?k='+K);
 setInterval(poll,1000);setInterval(tick,250);poll();
 </script></body></html>"""

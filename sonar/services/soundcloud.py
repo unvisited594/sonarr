@@ -353,7 +353,9 @@ class SoundCloud(MusicService):
         transcodings = (raw.get("media") or {}).get("transcodings") or []
         if not transcodings:  # в некоторых списках приходят «урезанные» объекты
             try:
-                raw = self._get(f"/tracks/{track.id}")
+                # трек с телефона: вместо числового id — ссылка на страницу
+                raw = (self._get("/resolve", params={"url": track.id}) if str(track.id).startswith("http")
+                       else self._get(f"/tracks/{track.id}"))
             except (AuthError, TemporaryError):
                 raise
             except ServiceError as exc:
