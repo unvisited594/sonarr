@@ -118,10 +118,13 @@ fun TrackShelf(tracks: List<Track>) {
 
 /** Строка трека: обложка, название, исполнитель · сервис · длительность, лайк и меню «⋮». */
 @Composable
-fun TrackRow(track: Track, index: Int? = null, playing: Boolean = false, onClick: () -> Unit) {
+fun TrackRow(track: Track, index: Int? = null, playing: Boolean = false,
+             extraMenu: List<Pair<String, () -> Unit>> = emptyList(), onClick: () -> Unit) {
     val likes by Store.likes.collectAsState()
-    val liked = likes.any { it.key == track.key }
+    val liked = likes.any { it.norm == track.norm }
     var menu by remember { mutableStateOf(false) }
+    var toPlaylist by remember { mutableStateOf(false) }
+    if (toPlaylist) AddToPlaylistDialog(track) { toPlaylist = false }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(12.dp))
             .background(if (playing) SonarColors.surface else Color.Transparent)
@@ -156,6 +159,8 @@ fun TrackRow(track: Track, index: Int? = null, playing: Boolean = false, onClick
                 DropdownMenuItem(text = { Text("Играть следующим") }, onClick = { Hub.playNext(track); menu = false })
                 DropdownMenuItem(text = { Text("Добавить в очередь") }, onClick = { Hub.enqueue(track); menu = false })
                 DropdownMenuItem(text = { Text("Волна по треку") }, onClick = { Hub.waveFrom(track); menu = false })
+                DropdownMenuItem(text = { Text("В плейлист…") }, onClick = { menu = false; toPlaylist = true })
+                for ((label, action) in extraMenu) DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action() })
                 DropdownMenuItem(text = { Text(if (liked) "Убрать из лайков" else "В мои лайки") },
                     onClick = { Store.toggleLike(track); menu = false })
             }

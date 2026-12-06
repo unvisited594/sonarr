@@ -123,7 +123,7 @@ fun MiniPlayer(onOpen: () -> Unit) {
                     fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val likes by Store.likes.collectAsState()
-            val liked = likes.any { it.key == track.key }
+            val liked = likes.any { it.norm == track.norm }
             IconButton(onClick = { Store.toggleLike(track) }) {
                 Icon(if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, contentDescription = "Лайк",
                     tint = if (liked) SonarColors.like else Color.White)
@@ -151,7 +151,7 @@ fun FullPlayer(onClose: () -> Unit) {
     val state by Hub.state.collectAsState()
     val track = state.current ?: return
     val likes by Store.likes.collectAsState()
-    val liked = likes.any { it.key == track.key }
+    val liked = likes.any { it.norm == track.norm }
     val look by Store.look.collectAsState()
     val (pos, dur) = rememberProgress()
     val showLyrics = look.lyricsOpen   // запоминается: открыли текст — так и останется

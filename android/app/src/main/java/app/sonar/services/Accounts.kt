@@ -64,6 +64,38 @@ class YandexMusic(private val token: String) : MusicService {
         const val LOGIN_URL = "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d"
         const val REDIRECT_PREFIX = "https://music.yandex.ru/#access_token"
         private const val SIGN_SALT = "XGRlBW9FXlekgbPrRHuSiA"
+        private const val CLIENT_ID = "23cabbbdc6cd418abb4b39c32c41195d"
+        private const val CLIENT_SECRET = "53bc75238f0c4d08a118e51fe9203300"
+
+        data class DeviceCode(val deviceCode: String, val userCode: String, val verificationUrl: String,
+                              val interval: Int, val expiresIn: Int)
+
+        /** Вход по коду (OAuth device flow): короткий код вводится на ya.ru/device в любом браузере. */
+        fun requestDeviceCode(): DeviceCode {
+            val body = FormBody.Builder().add("client_id", CLIENT_ID)
+                .add("device_id", java.util.UUID.randomUUID().toString().replace("-", "").take(32))
+                .add("device_name", "Sonar Android").build()
+            val o = json.parseToJsonElement(call(Request.Builder().url("https://oauth.yandex.ru/device/code").post(body).build())).jsonObject
+            return DeviceCode(o["device_code"].str() ?: throw IllegalStateException("Яндекс не выдал код"),
+                o["user_code"].str() ?: "", o["verification_url"].str() ?: "https://ya.ru/device",
+                o["interval"]?.jsonPrimitive?.content?.toIntOrNull() ?: 5,
+                o["expires_in"]?.jsonPrimitive?.content?.toIntOrNull() ?: 300)
+        }
+
+        /** Токен, когда человек ввёл код; null — ещё не ввёл. */
+        fun pollDeviceToken(deviceCode: String): String? {
+            val body = FormBody.Builder().add("grant_type", "device_code").add("code", deviceCode)
+                .add("client_id", CLIENT_ID).add("client_secret", CLIENT_SECRET).build()
+            Http.client.newCall(Request.Builder().url("https://oauth.yandex.ru/token").post(body).build()).execute().use { r ->
+                val o = runCatching { json.parseToJsonElement(r.body?.string() ?: "{}").jsonObject }.getOrNull() ?: return null
+                o["access_token"].str()?.let { return it }
+                return when (o["error"].str()) {
+                    "authorization_pending", "slow_down", null -> null
+                    "expired_token" -> throw IllegalStateException("код устарел, нажмите «Новый код»")
+                    else -> throw IllegalStateException(o["error_description"].str() ?: o["error"].str())
+                }
+            }
+        }
     }
 
     private fun req(path: String) = Request.Builder().url(api + path)
@@ -256,11 +288,21 @@ class DeezerProfile(private val profile: String) : MusicService {
         return r.arr("data")?.map { track(it.jsonObject) } ?: emptyList()
     }
 
-    /** Играем тот же трек из YouTube Music: ищем «исполнитель название», сверяем длительность. */
-    override fun resolve(track: Track): Resolved {
-        val found = Services.youtube.search("${track.artist} ${track.title}")
-        val best = found.minByOrNull { kotlin.math.abs(it.durationMs - track.durationMs) }
-            ?: throw IllegalStateException("Не нашёл этот трек в YouTube Music")
-        return Services.youtube.resolve(best)
+    override fun resolve(track: Track): Resolved = YouTubeMatch.resolveVia(track)
+}
+
+/** Сервис без своего звука (Spotify с компьютера): играем тот же трек из YouTube Music. */
+class YouTubeMatch(override val id: String, override val name: String) : MusicService {
+    companion object {
+        /** Ищем «исполнитель название», берём ближайший по длительности. */
+        fun resolveVia(track: Track): Resolved {
+            val found = Services.youtube.search("${track.artist} ${track.title}")
+            val best = found.minByOrNull { if (track.durationMs > 0) kotlin.math.abs(it.durationMs - track.durationMs) else 0L }
+                ?: throw IllegalStateException("Не нашёл этот трек в YouTube Music")
+            return Services.youtube.resolve(best)
+        }
     }
+
+    override fun search(query: String): List<Track> = emptyList()
+    override fun resolve(track: Track): Resolved = resolveVia(track)
 }

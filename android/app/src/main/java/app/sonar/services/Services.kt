@@ -35,5 +35,10 @@ object Services {
 
     fun all(): List<MusicService> = listOfNotNull(navidrome, youtube, soundcloud, yandex, deezer)
 
-    fun get(id: String): MusicService? = all().firstOrNull { it.id == id }
+    fun get(id: String): MusicService? = all().firstOrNull { it.id == id } ?: when (id) {
+        // треки с компьютера: Deezer и Spotify играют тем же треком из YouTube Music, вход не нужен
+        "deezer" -> DeezerProfile("")
+        "spotify" -> YouTubeMatch("spotify", "Spotify")
+        else -> null
+    }
 }

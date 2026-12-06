@@ -89,6 +89,7 @@ import app.sonar.player.PlaybackService
 import app.sonar.services.AccountKeys
 import app.sonar.services.DeezerProfile
 import app.sonar.services.MusicService
+import app.sonar.services.Pc
 import app.sonar.services.SoundCloudAccount
 import app.sonar.services.YandexMusic
 import app.sonar.services.YouTubeAccount
@@ -98,6 +99,7 @@ import app.sonar.update.Release
 import app.sonar.update.Updater
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.SecureRandom
@@ -112,7 +114,13 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         // подключаемся к сервису — он держит музыку в фоне и показывает уведомление
         controller = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
+        linkPcFromIntent(intent)
         setContent { SonarTheme { SonarApp() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        linkPcFromIntent(intent)   // ссылка «Подключить приложение Sonar» пришла, когда приложение уже открыто
     }
 
     override fun onDestroy() {
@@ -140,6 +148,11 @@ fun SonarApp() {
         }
     }
     BackHandler(enabled = full) { full = false }
+    LaunchedEffect(settings.pcLink) {   // при запуске и после подключения — общие лайки и плейлисты с ПК
+        if (settings.pcLink.isNotBlank()) syncWithPc(silent = Pc.notice.value == null)
+    }
+    val notice by Pc.notice.collectAsState()
+    LaunchedEffect(notice) { if (notice != null) { delay(4500); Pc.notify(null) } }
 
     Box(Modifier.fillMaxSize().background(SonarColors.bg)) {
         Column(Modifier.fillMaxSize()) {
@@ -160,8 +173,53 @@ fun SonarApp() {
             FullPlayer(onClose = { full = false })
         }
         if (lookOpen) LookScreen(onClose = { lookOpen = false })
+        notice?.let { text ->
+            Text(text, color = SonarColors.onAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(SonarColors.accent).clickable { Pc.notify(null) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp))
+        }
         login?.let { (spec, key) ->
-            WebLogin(spec, onResult = { value -> AccountKeys.set(key, value); login = null }, onClose = { login = null })
+            val save: (String) -> Unit = { value -> AccountKeys.set(key, value); login = null }
+            // если страница Яндекса капризничает (меню схлопывается) — вход по коду в обычном браузере
+            val codeBanner: @Composable () -> Unit = {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(SonarColors.surface)
+                    .clickable { login = yandexCodeSpec() to key }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Не получается войти? Войти по коду", color = SonarColors.text, fontSize = 14.sp,
+                        modifier = Modifier.weight(1f))
+                    Text("›", color = SonarColors.accent, fontSize = 22.sp)
+                }
+            }
+            if (spec.url == YANDEX_CODE) YandexCodeLogin(onResult = save, onClose = { login = null })
+            else WebLogin(spec, onResult = save, onClose = { login = null }, extra = if (key == AccountKeys.YANDEX) codeBanner else null)
+        }
+        notice?.let { text ->
+            Text(text, color = SonarColors.onAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(SonarColors.accent).clickable { Pc.notify(null) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp))
+        }
+        login?.let { (spec, key) ->
+            val save: (String) -> Unit = { value -> AccountKeys.set(key, value); login = null }
+            if (spec.url == YANDEX_CODE) {
+                YandexCodeLogin(onResult = save, onClose = { login = null })
+            } else {
+                WebLogin(spec, onResult = save, onClose = { login = null }, extra = if (key != AccountKeys.YANDEX) null else {
+                    {
+                        // если страница Яндекса капризничает (меню схлопывается) — вход по коду в обычном браузере
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(12.dp)).background(SonarColors.surface)
+                            .clickable { login = yandexCodeSpec() to key }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("Не получается войти? Войти по коду", color = SonarColors.text, fontSize = 14.sp,
+                                modifier = Modifier.weight(1f))
+                            Text("›", color = SonarColors.accent, fontSize = 22.sp)
+                        }
+                    }
+                })
+            }
         }
     }
     release?.let { r -> UpdateDialog(r, onDismiss = { release = null }) }
@@ -252,6 +310,7 @@ fun HomeScreen() {
             }
             waveError?.let { Text(it, color = SonarColors.like, modifier = Modifier.padding(horizontal = 20.dp)) }
         }
+        item { PcRemoteCard() }
         if (yaWave.isNotEmpty()) {
             item { SectionHead("Моя волна Яндекса", "Играть") { Hub.playQueue(yaWave, 0) } }
             item { TrackShelf(yaWave) }
@@ -352,13 +411,16 @@ fun SearchScreen() {
 @Composable
 fun LibraryScreen() {
     var tab by remember { mutableIntStateOf(0) }
+    var openPlaylist by remember { mutableStateOf<String?>(null) }
     val likes by Store.likes.collectAsState()
     val history by Store.history.collectAsState()
+    val playlists by Store.playlists.collectAsState()
     val state by Hub.state.collectAsState()
     val settings by Store.settings.collectAsState()
-    // вкладки: свои лайки, история и лайки каждого подключённого аккаунта
+    openPlaylist?.let { id -> PlaylistScreen(id, onBack = { openPlaylist = null }); return }
+    // вкладки: свои лайки, плейлисты, история и лайки каждого подключённого аккаунта (с 3-й)
     val sources = buildList<Pair<String, (() -> List<Track>)?>> {
-        add("Лайки" to null); add("История" to null)
+        add("Лайки" to null); add("Плейлисты" to null); add("История" to null)
         AccountKeys.get(AccountKeys.YANDEX)?.let { t -> add("Яндекс" to { YandexMusic(t).likes() }) }
         AccountKeys.get(AccountKeys.SOUNDCLOUD)?.let { t -> add("SoundCloud" to { SoundCloudAccount(t).likes() }) }
         AccountKeys.get(AccountKeys.YOUTUBE)?.let { c -> add("YouTube Music" to { YouTubeAccount(c).likes() }) }
@@ -373,11 +435,11 @@ fun LibraryScreen() {
         remote = r.getOrDefault(emptyList())
         remoteStatus = r.exceptionOrNull()?.let { "Не получилось: ${it.message}" } ?: if (remote.isEmpty()) "Тут пока пусто" else null
     }
-    val list = when (tab) { 0 -> likes; 1 -> history; else -> remote }
+    val list = when (tab) { 0 -> likes; 1 -> emptyList(); 2 -> history; else -> remote }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
         item { PageTitle("Медиатека") }
-        item {
-            // шапка «Мои лайки»: градиентная обложка с сердцем и кнопка «Играть»
+        if (tab != 1) item {
+            // шапка: градиентная обложка с сердцем и кнопка «Играть»
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(92.dp).clip(RoundedCornerShape(18.dp))
                     .background(Brush.linearGradient(listOf(SonarColors.accent, Color(0xFFFF4D6D)))),
@@ -386,7 +448,7 @@ fun LibraryScreen() {
                 }
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(when (tab) { 0 -> "Мои лайки"; 1 -> "Прослушанное"; else -> "Лайки: ${sources.getOrNull(tab)?.first ?: ""}" },
+                    Text(when (tab) { 0 -> "Мои лайки"; 2 -> "Прослушанное"; else -> "Лайки: ${sources.getOrNull(tab)?.first ?: ""}" },
                         fontSize = 22.sp, fontWeight = FontWeight.Black, color = SonarColors.text)
                     Text("${list.size} треков", color = SonarColors.muted)
                 }
@@ -397,19 +459,22 @@ fun LibraryScreen() {
             }
         }
         item {
-            Row(Modifier.padding(horizontal = 16.dp).horizontalScroll(rememberScrollState()),
+            Row(Modifier.padding(horizontal = 16.dp, vertical = if (tab == 1) 12.dp else 0.dp).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                sources.forEachIndexed { i, (title, _) -> Pill(title, tab == i) { tab = i } }
+                sources.forEachIndexed { i, (title, _) ->
+                    Pill(if (i == 1 && playlists.isNotEmpty()) "$title · ${playlists.size}" else title, tab == i) { tab = i }
+                }
             }
             Spacer(Modifier.height(8.dp))
-            if (tab >= 2) remoteStatus?.let { Text(it, color = SonarColors.muted, modifier = Modifier.padding(horizontal = 20.dp)) }
+            if (tab >= 3) remoteStatus?.let { Text(it, color = SonarColors.muted, modifier = Modifier.padding(horizontal = 20.dp)) }
         }
-        if (list.isEmpty() && tab < 2) item {
+        if (tab == 1) item { PlaylistsList(onOpen = { openPlaylist = it }) }
+        if (list.isEmpty() && (tab == 0 || tab == 2)) item {
             Text(if (tab == 0) "Здесь появятся треки, которым вы поставите ♥" else "Здесь будет то, что вы слушали",
                 color = SonarColors.muted, modifier = Modifier.padding(20.dp))
         }
         itemsIndexed(list, key = { i, t -> "$i:${t.key}" }) { i, t ->
-            TrackRow(t, index = i, playing = state.current?.key == t.key) { Hub.playQueue(list, i) }
+            TrackRow(t, index = i, playing = state.current?.norm == t.norm) { Hub.playQueue(list, i) }
         }
     }
 }
@@ -450,6 +515,7 @@ fun SettingsScreen(onRelease: (Release) -> Unit, onLook: () -> Unit, onLogin: (W
             }
         }
         item { AccountsCard(onLogin) }
+        item { PcCard() }
         item {
             Card {
                 CardTitle("Navidrome")
@@ -552,7 +618,12 @@ fun AccountsCard(onLogin: (WebLoginSpec, String) -> Unit) {
                     Text(if (on) "Подключено" else "Не подключено", color = if (on) SonarColors.accent else SonarColors.muted, fontSize = 13.sp)
                 }
                 if (on) OutlinedButton(onClick = { AccountKeys.set(key, null) }) { Text("Выйти") }
-                else Button(onClick = { onLogin(spec, key) }) { Text("Войти") }
+                else {
+                    if (key == AccountKeys.YANDEX) {
+                        TextButton(onClick = { onLogin(yandexCodeSpec(), key) }) { Text("По коду") }
+                    }
+                    Button(onClick = { onLogin(spec, key) }) { Text("Войти") }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
